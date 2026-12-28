@@ -1,207 +1,74 @@
-/**
- * @file ch422g_driver.c
- * @brief CH422G GPIO expander driver implementation
- *
- * Provides unified CH422G initialization for both SD card and touch panel routing.
- */
-
 #include "ch422g_driver.h"
-#include "esp_log.h"
-#include "esp_system.h"
-#include "driver/i2c.h"
 #include "driver/gpio.h"
+#include "esp_check.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_rom_sys.h"
 
 static const char *TAG = "CH422G";
+static i2c_master_bus_handle_t bus;
+static i2c_master_dev_handle_t control;
+static i2c_master_dev_handle_t outputs;
 
-/* I2C configuration (shared with touch panel) */
-#define I2C_MASTER_SCL_IO           9
-#define I2C_MASTER_SDA_IO           8
-#define I2C_MASTER_NUM              0
-#define I2C_MASTER_FREQ_HZ          400000
-#define I2C_MASTER_TIMEOUT_MS       1000
-
-/* CH422G register addresses (these are internal registers, not I2C device addresses) */
-#define CH422G_REG_CTRL1            0x24
-#define CH422G_REG_CTRL2            0x38
-
-/* GPIO pin used for touch reset sequence */
-#define GPIO_TOUCH_RESET_PIN        4
-#define GPIO_TOUCH_RESET_PIN_SEL    (1ULL << GPIO_TOUCH_RESET_PIN)
-
-/* Static flag to prevent multiple I2C initializations */
-static bool i2c_initialized = false;
-
-/**
- * @brief Initialize I2C master (idempotent)
- *
- * This function can be called multiple times safely.
- * Only initializes I2C on first call.
- *
- * @return ESP_OK on success
- */
-static esp_err_t i2c_master_init(void)
+// The CH422G uses separate 7-bit addresses for its register groups.
+static esp_err_t init_bus(void)
 {
-    /* Skip if already initialized */
-    if (i2c_initialized) {
-        ESP_LOGD(TAG, "I2C already initialized, skipping");
-        return ESP_OK;
-    }
-
-    i2c_config_t conf = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = I2C_MASTER_SDA_IO,
-        .scl_io_num = I2C_MASTER_SCL_IO,
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master.clk_speed = I2C_MASTER_FREQ_HZ,
+    if (bus) return ESP_OK;
+    const i2c_master_bus_config_t config = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = GPIO_NUM_8,
+        .scl_io_num = GPIO_NUM_9,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
     };
+    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&config, &bus), TAG, "Create bus");
+    i2c_device_config_t dev = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x24,
+        .scl_speed_hz = BOARD_I2C_HZ,
+    };
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &dev, &control), TAG, "Add control");
+    dev.device_address = 0x38;
+    return i2c_master_bus_add_device(bus, &dev, &outputs);
+}
 
-    esp_err_t ret = i2c_param_config(I2C_MASTER_NUM, &conf);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "I2C param config failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    ret = i2c_driver_install(I2C_MASTER_NUM, conf.mode, 0, 0, 0);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "I2C driver install failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    i2c_initialized = true;
-    ESP_LOGI(TAG, "I2C initialized (SCL=%d, SDA=%d, freq=%d Hz)",
-             I2C_MASTER_SCL_IO, I2C_MASTER_SDA_IO, I2C_MASTER_FREQ_HZ);
-    return ESP_OK;
+static esp_err_t write_group(i2c_master_dev_handle_t dev, uint8_t value)
+{
+    return i2c_master_transmit(dev, &value, 1, BOARD_I2C_TIMEOUT_MS);
 }
 
 esp_err_t ch422g_init_sd_routing(void)
 {
-    /* Check reset reason - only initialize on power-on reset */
-    esp_reset_reason_t reset_reason = esp_reset_reason();
+    if (esp_reset_reason() != ESP_RST_POWERON) return ESP_OK;
 
-    if (reset_reason != ESP_RST_POWERON) {
-        ESP_LOGW(TAG, "Skipping CH422G SD routing init (reset reason: %d, not power-on)", reset_reason);
-        ESP_LOGW(TAG, "SD card will not be available after soft reset");
-        return ESP_OK;  // Return success to continue boot
-    }
-
-    ESP_LOGI(TAG, "Initializing CH422G for SD card routing (power-on reset detected)");
-
-    /* Step 1: Initialize I2C */
-    esp_err_t ret = i2c_master_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2C for CH422G");
-        return ret;
-    }
-
-    /* Step 2: Wait for CH422G stabilization
-     * On cold boot: allows power-up settling (50-150ms recommended)
-     */
+    ESP_RETURN_ON_ERROR(init_bus(), TAG, "SD bus init");
     vTaskDelay(pdMS_TO_TICKS(150));
-    ESP_LOGD(TAG, "CH422G stabilization delay complete");
-
-    /* Step 3: Reset CH422G to known state (write 0x00 to both registers) */
-    uint8_t buf = 0x00;
-    i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL1, &buf, 1,
-                               I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL2, &buf, 1,
-                               I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    vTaskDelay(pdMS_TO_TICKS(50));  // Allow reset to take effect
-    ESP_LOGD(TAG, "CH422G reset to default state");
-
-    /* Step 4: Write 0x01 to register 0x24 */
-    buf = 0x01;
-    ret = i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL1, &buf, 1,
-                                     I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write 0x01 to CH422G reg 0x24: %s", esp_err_to_name(ret));
-        return ret;
-    }
-    ESP_LOGD(TAG, "Wrote 0x01 to CH422G register 0x24");
-
-    /* Step 5: Write 0x0A to register 0x38 (enable SD card routing) */
-    buf = 0x0A;
-    ret = i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL2, &buf, 1,
-                                     I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write 0x0A to CH422G reg 0x38: %s", esp_err_to_name(ret));
-        return ret;
-    }
-    ESP_LOGD(TAG, "Wrote 0x0A to CH422G register 0x38 (SD routing enabled)");
-
-    /* Step 6: Wait for routing to settle */
+    ESP_RETURN_ON_ERROR(write_group(control, 0), TAG, "Clear control");
+    ESP_RETURN_ON_ERROR(write_group(outputs, 0), TAG, "Clear outputs");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_RETURN_ON_ERROR(write_group(control, 0x01), TAG, "Enable outputs");
+    ESP_RETURN_ON_ERROR(write_group(outputs, 0x0A), TAG, "SD routing");
     vTaskDelay(pdMS_TO_TICKS(10));
-
-    ESP_LOGI(TAG, "CH422G SD card routing initialized successfully");
     return ESP_OK;
 }
 
-esp_err_t ch422g_init_touch_routing(void)
+esp_err_t ch422g_init_touch_routing(i2c_master_bus_handle_t *shared_bus)
 {
-    ESP_LOGI(TAG, "Initializing CH422G for touch panel routing");
-
-    /* Step 1: Initialize I2C */
-    esp_err_t ret = i2c_master_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2C for CH422G");
-        return ret;
-    }
-
-    /* Step 2: Initialize GPIO4 for touch reset sequence */
-    gpio_config_t io_conf = {
-        .intr_type = GPIO_INTR_DISABLE,
+    ESP_RETURN_ON_ERROR(init_bus(), TAG, "Touch bus init");
+    const gpio_config_t pin = {
         .mode = GPIO_MODE_OUTPUT,
-        .pin_bit_mask = GPIO_TOUCH_RESET_PIN_SEL,
-        .pull_down_en = 0,
-        .pull_up_en = 0,
+        .pin_bit_mask = 1ULL << GPIO_NUM_4,
     };
-    ret = gpio_config(&io_conf);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to configure GPIO%d for touch reset", GPIO_TOUCH_RESET_PIN);
-        return ret;
-    }
-
-    /* Step 3: CH422G touch routing sequence */
-    uint8_t buf;
-
-    /* Write 0x01 to register 0x24 */
-    buf = 0x01;
-    ret = i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL1, &buf, 1,
-                                     I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write 0x01 to CH422G reg 0x24: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    /* Write 0x2C to register 0x38 (prepare for touch reset) */
-    buf = 0x2C;
-    ret = i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL2, &buf, 1,
-                                     I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write 0x2C to CH422G reg 0x38: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    /* Step 4: Toggle GPIO4 for GT911 touch reset */
-    esp_rom_delay_us(100000);  // 100ms delay
-    gpio_set_level(GPIO_TOUCH_RESET_PIN, 0);
-    esp_rom_delay_us(100000);  // 100ms low pulse
-
-    /* Write 0x2E to register 0x38 (complete touch reset) */
-    buf = 0x2E;
-    ret = i2c_master_write_to_device(I2C_MASTER_NUM, CH422G_REG_CTRL2, &buf, 1,
-                                     I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to write 0x2E to CH422G reg 0x38: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    /* Wait for touch controller to stabilize */
-    esp_rom_delay_us(200000);  // 200ms delay
-
-    ESP_LOGI(TAG, "CH422G touch panel routing initialized successfully");
+    ESP_RETURN_ON_ERROR(gpio_config(&pin), TAG, "Configure GT911 INT");
+    ESP_RETURN_ON_ERROR(write_group(control, 0x01), TAG, "Enable outputs");
+    ESP_RETURN_ON_ERROR(write_group(outputs, 0x2C), TAG, "Assert touch reset");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    // Hold INT low at reset release to select GT911 address 0x5D.
+    ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_4, 0), TAG, "Select touch address");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ESP_RETURN_ON_ERROR(write_group(outputs, 0x2E), TAG, "Release touch reset");
+    vTaskDelay(pdMS_TO_TICKS(200));
+    *shared_bus = bus;
     return ESP_OK;
 }

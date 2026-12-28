@@ -15,6 +15,9 @@
 #include "esp_system.h"
 #include "esp_app_desc.h"
 #include "nvs_flash.h"
+#include "nvs.h"
+#include "esp_attr.h"
+#include "reset_diag.h"
 
 #include "lvgl.h"
 #include "lvgl_port.h"
@@ -24,6 +27,65 @@
 #include "ch422g_driver.h"
 
 static const char *TAG = "macro_deck";
+
+// Only the LVGL task writes this marker after startup. No flash writes per frame.
+static RTC_NOINIT_ATTR volatile uint32_t rtc_stage;
+#define STAGE_SIGNATURE 0x4B420100U
+
+void reset_diag_stage(diag_stage_t stage)
+{
+    rtc_stage = STAGE_SIGNATURE | (uint32_t)stage;
+}
+
+void reset_diag_init(void)
+{
+    const uint32_t previous = rtc_stage;
+    reset_diag_stage(DIAG_STARTUP);
+    const esp_reset_reason_t reason = esp_reset_reason();
+    const char *fault = NULL;
+    switch (reason) {
+        case ESP_RST_INT_WDT: fault = "interrupt watchdog"; break;
+        case ESP_RST_TASK_WDT: fault = "task watchdog"; break;
+        case ESP_RST_WDT: fault = "other watchdog"; break;
+        case ESP_RST_PANIC: fault = "panic"; break;
+        case ESP_RST_BROWNOUT: fault = "brownout"; break;
+        case ESP_RST_PWR_GLITCH: fault = "power glitch"; break;
+        case ESP_RST_CPU_LOCKUP: fault = "CPU lockup"; break;
+        default: break;
+    }
+    ESP_LOGI(TAG, "Current reset reason=%d (%s)", (int)reason, fault ? fault : "no classified fault");
+
+    char record[96];
+    if (fault) {
+        const char *stage = "unknown";
+        if (reason != ESP_RST_BROWNOUT && reason != ESP_RST_PWR_GLITCH) {
+            switch (previous) {
+                case STAGE_SIGNATURE | DIAG_STARTUP: stage = "startup"; break;
+                case STAGE_SIGNATURE | DIAG_UI: stage = "UI loop"; break;
+                case STAGE_SIGNATURE | DIAG_TOUCH: stage = "GT911 read"; break;
+                case STAGE_SIGNATURE | DIAG_FRAME: stage = "RGB frame wait"; break;
+            }
+        }
+        snprintf(record, sizeof(record), "%s, last LVGL stage=%s", fault, stage);
+        ESP_LOGW(TAG, "Reset detected: %s", record);
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("reset_diag", fault ? NVS_READWRITE : NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND && !fault) return;
+    if (err == ESP_OK) {
+        if (fault) {
+            err = nvs_set_str(handle, "last_fault", record);
+            if (err == ESP_OK) err = nvs_commit(handle);
+        } else {
+            size_t len = sizeof(record);
+            err = nvs_get_str(handle, "last_fault", record, &len);
+            if (err == ESP_OK) ESP_LOGW(TAG, "Historical fault: %s", record);
+        }
+        nvs_close(handle);
+    }
+    if (err != ESP_OK) ESP_LOGW(TAG, "Reset diagnostics unavailable: %s", esp_err_to_name(err));
+}
 
 /* External font declarations */
 extern lv_font_t inter_20;  // Inter font with Lithuanian support
@@ -328,6 +390,7 @@ void app_main(void)
     ESP_LOGI(TAG, "Macro Deck 5x4 | APP=%s IDF=%s", app->project_name, esp_get_idf_version());
 
     ESP_ERROR_CHECK(nvs_flash_init());
+    reset_diag_init();
     ESP_ERROR_CHECK(ch422g_init_sd_routing());
 
     if (snippet_config_init(&snippet_config, &sd_config, SD_MOUNT_POINT)) {

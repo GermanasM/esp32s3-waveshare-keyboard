@@ -16,6 +16,7 @@
 #include "esp_task_wdt.h"
 #include "lvgl.h"
 #include "lvgl_port.h"
+#include "reset_diag.h"
 
 static const char *TAG = "lv_port";                      // Tag for logging
 static SemaphoreHandle_t lvgl_mux;                       // LVGL mutex for synchronization
@@ -221,7 +222,9 @@ static void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
 
             /* Wait for the current frame buffer to complete transmission */
             ulTaskNotifyValueClear(NULL, ULONG_MAX);
+            reset_diag_stage(DIAG_FRAME);
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            reset_diag_stage(DIAG_UI);
 
             /* Synchronously update the dirty area for another frame buffer */
             flush_dirty_copy(flush_get_next_buf(panel_handle), color_map, &dirty_area);
@@ -252,7 +255,9 @@ static void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
 
                 /* Wait for the current frame buffer to complete transmission */
                 ulTaskNotifyValueClear(NULL, ULONG_MAX);
+                reset_diag_stage(DIAG_FRAME);
                 ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+                reset_diag_stage(DIAG_UI);
 
                 if (probe_result == FLUSH_PROBE_PART_COPY) {
                     /* Synchronously update the dirty area for another frame buffer */
@@ -284,7 +289,9 @@ static void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
 
         /* Wait for the last frame buffer to complete transmission */
         ulTaskNotifyValueClear(NULL, ULONG_MAX);
+        reset_diag_stage(DIAG_FRAME);
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        reset_diag_stage(DIAG_UI);
     }
 
     lv_disp_flush_ready(drv); // Mark the display flush as complete
@@ -306,7 +313,9 @@ static void flush_callback(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t
 
     /* Wait for the last frame buffer to complete transmission */
     ulTaskNotifyValueClear(NULL, ULONG_MAX);
+    reset_diag_stage(DIAG_FRAME);
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    reset_diag_stage(DIAG_UI);
 
     lv_disp_flush_ready(drv); // Mark the display flush as complete
 }
@@ -443,7 +452,15 @@ static void touchpad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
     uint8_t touchpad_cnt = 0; // Variable for touch count
 
     /* Read data from touch controller into memory */
-    esp_lcd_touch_read_data(tp); // Read data from touch controller
+    reset_diag_stage(DIAG_TOUCH);
+    esp_err_t err = esp_lcd_touch_read_data(tp);
+    reset_diag_stage(DIAG_UI);
+    if (err != ESP_OK) {
+        // Cancel the current gesture so a bus fault cannot send a snippet.
+        lv_indev_reset(lv_indev_get_act(), NULL);
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
 
     /* Read data from touch controller */
     bool touchpad_pressed = esp_lcd_touch_get_coordinates(tp, &touchpad_x, &touchpad_y, NULL, &touchpad_cnt, 1); // Get touch coordinates
@@ -497,6 +514,7 @@ static void lvgl_port_task(void *arg)
     /* Subscribe this task to the watchdog timer */
     esp_task_wdt_add(NULL);
     ESP_LOGI(TAG, "LVGL task subscribed to watchdog");
+    reset_diag_stage(DIAG_UI);
 
     uint32_t task_delay_ms = LVGL_PORT_TASK_MAX_DELAY_MS; // Set initial task delay
     while (1) {

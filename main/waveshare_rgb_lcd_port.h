@@ -6,7 +6,6 @@
 #include "esp_log.h"
 
 #include "driver/gpio.h"
-#include "driver/i2c.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,17 +19,6 @@
 
 // LVGL itself (if you need types like lv_obj_t, lv_disp_t, etc.)
 #include "lvgl.h"
-
-// ---------------- I2C (Waveshare) ----------------
-#define I2C_MASTER_SCL_IO           9
-#define I2C_MASTER_SDA_IO           8
-#define I2C_MASTER_NUM              0
-#define I2C_MASTER_FREQ_HZ          400000
-#define I2C_MASTER_TIMEOUT_MS       1000
-
-// CH422G helper GPIO (your reset trick)
-#define GPIO_INPUT_IO_4             4
-#define GPIO_INPUT_PIN_SEL          (1ULL << GPIO_INPUT_IO_4)
 
 // ---------------- LCD geometry ----------------
 // Use the same resolution selected in lvgl_port.h

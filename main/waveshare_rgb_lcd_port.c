@@ -5,12 +5,51 @@
  */
 
 #include "waveshare_rgb_lcd_port.h"
+#include "esp_lcd_panel_io_interface.h"
 #include "lvgl_port.h"   // local LVGL port (main/lvgl_port.c)
 #include "ch422g_driver.h"  // CH422G GPIO expander driver
 
 #define WAVESHARE_USE_GT911 1
 
 static const char *TAG = "WS_RGB";
+
+// IDF 5.2's panel IO uses infinite waits. GT911 only needs 16-bit register
+// reads and single-byte writes. This board has one permanent touch device.
+static i2c_master_dev_handle_t touch_dev;
+static i2c_master_bus_handle_t touch_bus;
+
+static esp_err_t touch_result(esp_err_t err)
+{
+    static unsigned failures;
+    if (err == ESP_OK) {
+        failures = 0;
+    } else if (++failures >= 3) {
+        failures = 0;
+        esp_err_t reset = i2c_master_bus_reset(touch_bus);
+        ESP_LOGW(TAG, "GT911 transfer failed (%s), bus reset: %s",
+                 esp_err_to_name(err), esp_err_to_name(reset));
+    }
+    return err;
+}
+
+static esp_err_t touch_read(esp_lcd_panel_io_t *io, int reg, void *data, size_t len)
+{
+    const uint8_t addr[] = {reg >> 8, reg & 0xff};
+    return touch_result(i2c_master_transmit_receive(touch_dev, addr, sizeof(addr),
+                                                    data, len, BOARD_I2C_TIMEOUT_MS));
+}
+
+static esp_err_t touch_write(esp_lcd_panel_io_t *io, int reg, const void *data, size_t len)
+{
+    if (!data || len != 1) return ESP_ERR_INVALID_ARG;
+    const uint8_t bytes[] = {reg >> 8, reg & 0xff, *(const uint8_t *)data};
+    return touch_result(i2c_master_transmit(touch_dev, bytes, sizeof(bytes), BOARD_I2C_TIMEOUT_MS));
+}
+
+static esp_lcd_panel_io_t touch_io = {
+    .rx_param = touch_read,
+    .tx_param = touch_write,
+};
 
 /*---------------------------------------------------------------
  * VSYNC callback → notify local LVGL port
@@ -141,20 +180,13 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(void)
     ESP_LOGI(TAG, "Init GT911 touch");
 
     /* Initialize CH422G for touch routing */
-    ESP_ERROR_CHECK(ch422g_init_touch_routing());
-
-    esp_lcd_panel_io_handle_t tp_io_handle = NULL;
-    const esp_lcd_panel_io_i2c_config_t tp_io_config =
-        ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
-
-    ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(
-        (esp_lcd_i2c_bus_handle_t)I2C_MASTER_NUM,
-        &tp_io_config,
-        &tp_io_handle));
-
-    esp_lcd_touch_io_gt911_config_t gt911_io_cfg = {
-        .dev_addr = 0x14,
+    ESP_ERROR_CHECK(ch422g_init_touch_routing(&touch_bus));
+    const i2c_device_config_t dev = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS,
+        .scl_speed_hz = BOARD_I2C_HZ,
     };
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(touch_bus, &dev, &touch_dev));
 
     const esp_lcd_touch_config_t tp_cfg = {
         .x_max = EXAMPLE_LCD_H_RES,
@@ -170,11 +202,11 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(void)
             .mirror_x = 0,
             .mirror_y = 0,
         },
-        .driver_data = &gt911_io_cfg,
     };
 
     ESP_ERROR_CHECK(
-        esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, &tp_handle));
+        esp_lcd_touch_new_i2c_gt911(&touch_io, &tp_cfg, &tp_handle));
+    ESP_LOGI(TAG, "GT911 ready on i2c_master, timeout %d ms", BOARD_I2C_TIMEOUT_MS);
 #endif
 
     /* Local LVGL port init */
