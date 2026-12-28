@@ -122,6 +122,9 @@ class ConfigurationExporter {
                 }
 
                 output += line + "\n"
+                for item in button.group where item.valid {
+                    output += "# Group: \(item.label)|\(item.snippet)\n"
+                }
             }
         }
 

@@ -14,6 +14,7 @@
  */
 
 #include "sd_config.h"
+#include "esp_heap_caps.h"
 #include <stdlib.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -135,6 +136,9 @@ bool snippet_config_init(snippet_config_t *config, const sd_spi_config_t *spi_co
  */
 void snippet_config_deinit(snippet_config_t *config) {
     if (!config) return;
+    for (int p = 0; p < MAX_PAGES; ++p)
+        for (int i = 0; i < BUTTONS_PER_PAGE; ++i)
+            free(config->pages[p].buttons[i].group);
 
     /* Unmount SD card and free resources if it was mounted */
     if (config->sd_available && config->card) {
@@ -214,6 +218,26 @@ bool snippet_config_load(snippet_config_t *config) {
         while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
 
         // Metadata in comments keeps older firmware from counting it as a button.
+        if (current_page >= 0 && button_index > 0 && !strncmp(trimmed, "# Group: ", 9)) {
+            ButtonConfig *parent = &config->pages[current_page].buttons[button_index - 1];
+            char *label = trimmed + 9;
+            char *sep = strchr(label, '|');
+            if (!parent->label[0] || parent->group_count >= MAX_GROUP_ITEMS ||
+                !sep || sep == label || sep - label >= MAX_LABEL_LEN ||
+                !sep[1] || strlen(sep + 1) >= MAX_SNIPPET_LEN) continue;
+            if (!parent->group) {
+                parent->group = heap_caps_calloc(MAX_GROUP_ITEMS, sizeof(GroupItem), MALLOC_CAP_SPIRAM);
+                if (!parent->group) {
+                    ESP_LOGW(TAG, "Cannot allocate button group");
+                    continue;
+                }
+            }
+            *sep = 0;
+            GroupItem *item = &parent->group[parent->group_count++];
+            strcpy(item->label, label);
+            snippet_config_process_escapes(sep + 1, item->snippet, MAX_SNIPPET_LEN);
+            continue;
+        }
         if (strncmp(trimmed, "# Pages: ", 9) == 0 && strlen(trimmed) == 10 &&
             trimmed[9] >= '1' && trimmed[9] <= '0' + MAX_PAGES) {
             config->page_count = trimmed[9] - '0';

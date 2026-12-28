@@ -7,6 +7,7 @@
  */
 
 #include <inttypes.h>
+#include <string.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -120,6 +121,7 @@ static lv_timer_t *pending_tap_timers[GRID_ROWS][GRID_COLS] = {NULL};
 static uint32_t press_start_time[GRID_ROWS][GRID_COLS] = {0};
 static bool is_long_press_triggered[GRID_ROWS][GRID_COLS] = {false};
 #define DOUBLE_TAP_MS 400
+#define GROUP_HOLD_MS 300
 #define LONG_PRESS_MS 500
 
 /* Screen sleep state */
@@ -163,6 +165,93 @@ static void bt_indicator_update_cb(lv_timer_t *timer)
     }
 }
 
+static void cancel_taps(void);
+static const ButtonConfig *active_group;
+static lv_obj_t *group_overlay, *group_card, *group_title, *choices[MAX_GROUP_ITEMS];
+
+static void close_group(void)
+{
+    active_group = NULL;
+    if (!group_overlay) return;
+    lv_obj_clear_flag(group_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(group_card, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void choose_group_item(lv_event_t *e)
+{
+    const ButtonConfig *parent = active_group;
+    uintptr_t index = (uintptr_t)lv_event_get_user_data(e);
+    lv_point_t point;
+    lv_indev_get_point(lv_indev_get_act(), &point);
+    bool inside = lv_obj_hit_test(lv_event_get_target(e), &point);
+    close_group();
+    if (inside && parent && index < parent->group_count && bt_hid_kbd_is_connected())
+        bt_hid_kbd_type_text(parent->group[index].snippet);
+}
+
+// Only toggle the card's visibility. The transparent touch layer never needs a full redraw.
+static void create_group_popup(void)
+{
+    group_overlay = lv_obj_create(main_container);
+    lv_obj_remove_style_all(group_overlay);
+    lv_obj_add_flag(group_overlay, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_clear_flag(group_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(group_overlay, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_event_cb(group_overlay, choose_group_item, LV_EVENT_CLICKED, (void *)MAX_GROUP_ITEMS);
+    group_card = lv_obj_create(group_overlay);
+    lv_obj_clear_flag(group_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(group_card, 12, 0);
+    lv_obj_add_flag(group_card, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_color(group_card, lv_color_hex(0x19232F), 0);
+    lv_obj_set_style_bg_opa(group_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(group_card, lv_color_hex(0xA6B8C9), 0);
+    lv_obj_set_style_border_width(group_card, 2, 0);
+    lv_obj_set_style_radius(group_card, 16, 0);
+    lv_obj_center(group_card);
+    group_title = lv_label_create(group_card);
+    lv_obj_set_style_text_font(group_title, &inter_20, 0);
+    lv_obj_set_style_text_color(group_title, lv_color_white(), 0);
+    lv_obj_align(group_title, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_t *close = lv_btn_create(group_card);
+    lv_obj_set_size(close, 56, 44);
+    lv_obj_align(close, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_t *x = lv_label_create(close);
+    lv_label_set_text(x, LV_SYMBOL_CLOSE);
+    lv_obj_center(x);
+    lv_obj_add_event_cb(close, choose_group_item, LV_EVENT_CLICKED, (void *)MAX_GROUP_ITEMS);
+    for (uintptr_t i = 0; i < MAX_GROUP_ITEMS; ++i) {
+        choices[i] = lv_btn_create(group_card);
+        lv_obj_add_flag(choices[i], LV_OBJ_FLAG_PRESS_LOCK);
+        lv_obj_add_event_cb(choices[i], choose_group_item, LV_EVENT_CLICKED, (void *)i);
+        lv_obj_t *label = lv_label_create(choices[i]);
+        lv_obj_set_style_text_font(label, &inter_20, 0);
+        lv_obj_center(label);
+    }
+}
+
+static void open_group(const ButtonConfig *parent)
+{
+    cancel_taps();
+    lv_indev_wait_release(lv_indev_get_act());
+    active_group = parent;
+    int count = parent->group_count;
+    lv_obj_set_size(group_card, 524, count > 2 ? 270 : 178);
+    lv_label_set_text_static(group_title, parent->label);
+    for (int i = 0; i < MAX_GROUP_ITEMS; ++i) {
+        if (i >= count) {
+            lv_obj_add_flag(choices[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        bool single = i % 2 == 0 && i + 1 == count;
+        lv_obj_clear_flag(choices[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(choices[i], single ? 492 : 240, 80);
+        lv_obj_set_pos(choices[i], (i % 2) * 252, 58 + (i / 2) * 92);
+        lv_label_set_text_static(lv_obj_get_child(choices[i], 0), parent->group[i].label);
+    }
+    lv_obj_add_flag(group_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(group_card, LV_OBJ_FLAG_HIDDEN);
+}
+
 /**
  * @brief Button snippet touch event handler
  */
@@ -185,6 +274,26 @@ static void btn_snippet_clicked(lv_event_t *e)
     }
 
     uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+    if (btn_cfg->group_count) {
+        if (code == LV_EVENT_PRESSED) {
+            press_start_time[row][col] = now;
+        } else if (now - press_start_time[row][col] >= GROUP_HOLD_MS) {
+            open_group(btn_cfg);
+            return;
+        }
+        if (code != LV_EVENT_RELEASED) return;
+        // Keep existing double taps when a hold opens a group.
+        if (snippet_config.secondary_action_mode == SECONDARY_ACTION_LONG_PRESS) {
+            if (btn_cfg->snippet[0]) bt_hid_kbd_type_text(btn_cfg->snippet);
+            return;
+        }
+    }
+
+    if (!btn_cfg->double_tap_snippet[0] && !strncmp(btn_cfg->snippet, "{mac:", 5)) {
+        if (code == LV_EVENT_RELEASED) bt_hid_kbd_type_text(btn_cfg->snippet);
+        return;
+    }
 
     if (snippet_config.secondary_action_mode == SECONDARY_ACTION_LONG_PRESS) {
         if (code == LV_EVENT_PRESSED) {
@@ -309,7 +418,7 @@ static void create_navigation(void)
     badge = lv_label_create(main_container);
     lv_obj_add_flag(badge, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_set_size(badge, 32, 32);
-    lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -2, 34);
+    lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -2, 56);
     lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(badge, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(badge, LV_OPA_60, 0);
@@ -358,6 +467,7 @@ static void create_navigation(void)
 // on a different key, even if it is too short to change pages.
 static void grid_touch(lv_event_t *e)
 {
+    if (active_group) return;
     static lv_point_t start;
     static bool dragged;
     lv_point_t pos;
@@ -399,6 +509,7 @@ static void screen_wake(const char *reason)
 
 static void screen_sleep(void)
 {
+    close_group();
     if (screen_is_sleeping) return;
     cancel_taps();
     lv_obj_add_flag(main_container, LV_OBJ_FLAG_HIDDEN);
@@ -421,6 +532,8 @@ static void screen_touch_event(lv_event_t *e)
 
 static void manual_sleep(lv_event_t *e)
 {
+    // The finger that turns the screen off must not wake it again.
+    lv_indev_wait_release(lv_indev_get_act());
     screen_sleep();
 }
 
@@ -514,11 +627,12 @@ static void ui_create_once_cb(lv_timer_t *t)
 
     if (lv_timer_create(sleep_check, 250, NULL)) {
         ESP_LOGI("WS_RGB", "Backlight idle timeout: %u min (0 = manual only)", (unsigned)snippet_config.sleep_timeout);
-        lv_obj_add_event_cb(bt_indicator, manual_sleep, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(bt_indicator, manual_sleep, LV_EVENT_LONG_PRESSED, NULL);
     } else {
         ESP_LOGE("WS_RGB", "Sleep disabled: no timer");
     }
     create_navigation();
+    create_group_popup();
     lv_timer_create(bt_indicator_update_cb, 1000, NULL);
     lv_timer_del(t);
 }

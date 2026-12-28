@@ -22,6 +22,7 @@
 #define MAX_PAGES 4
 #define BUTTONS_PER_PAGE 20  // 5x4 grid
 #define MAX_LABEL_LEN 16
+#define MAX_GROUP_ITEMS 4
 #define MAX_SNIPPET_LEN 256
 #define CONFIG_FILENAME "/snippets.txt"
 
@@ -58,10 +59,14 @@ typedef enum {
     SECONDARY_ACTION_LONG_PRESS = 1
 } SecondaryActionMode;
 
-/**
- * @brief Button configuration structure
- */
 typedef struct {
+    char label[MAX_LABEL_LEN];
+    char snippet[MAX_SNIPPET_LEN];
+} GroupItem;
+
+typedef struct {
+    GroupItem *group;
+    uint8_t group_count;
     char label[MAX_LABEL_LEN];
     char snippet[MAX_SNIPPET_LEN];
     char double_tap_snippet[MAX_SNIPPET_LEN];

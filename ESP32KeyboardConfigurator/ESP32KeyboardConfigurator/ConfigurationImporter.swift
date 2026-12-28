@@ -50,6 +50,17 @@ class ConfigurationImporter {
             if currentPage >= 0 && trimmed.hasPrefix("# Name: ") {
                 config.pageNames[currentPage] = String(trimmed.dropFirst(8))
             }
+            if currentPage >= 0, buttonIndexInPage > 0, trimmed.hasPrefix("# Group: "),
+               let prefix = line.range(of: "# Group: "),
+               let slot = config.pages[currentPage].buttons[buttonIndexInPage - 1].group.firstIndex(of: GroupItem()) {
+                let fields = line[prefix.upperBound...].split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                if fields.count == 2 {
+                    let item = GroupItem(label: String(fields[0]), snippet: String(fields[1]))
+                    if item.valid {
+                        config.pages[currentPage].buttons[buttonIndexInPage - 1].group[slot] = item
+                    }
+                }
+            }
             // Skip empty lines and comments
             if trimmed.isEmpty || trimmed.hasPrefix("#") {
                 continue

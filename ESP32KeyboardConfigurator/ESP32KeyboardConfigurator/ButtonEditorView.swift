@@ -17,6 +17,7 @@ struct ButtonEditorView: View {
     @State private var label: String = ""
     @State private var snippet: String = ""
     @State private var doubleTapSnippet: String = ""
+    @State private var group = GroupItem.emptyRows
     @State private var customBgColor: Color?
     @State private var customTextColor: Color?
     @State private var useCustomBg = false
@@ -160,12 +161,15 @@ struct ButtonEditorView: View {
                         .foregroundColor(.secondary)
                 }
 
+                shortcutMenu
+                groupEditor
                 // Double-tap snippet input
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Double-Tap Snippet (optional)")
                         .font(.headline)
 
                     TextEditor(text: $doubleTapSnippet)
+                        .disabled(config.secondaryActionMode == .longPress && group.contains(where: { $0.valid }))
                         .font(.system(.body, design: .monospaced))
                         .frame(height: 60)
                         .border(Color.gray.opacity(0.2))
@@ -266,11 +270,46 @@ struct ButtonEditorView: View {
         .onChange(of: col) { _ in loadButton() }
     }
 
+    private var shortcutMenu: some View {
+        Menu("Set main snippet to Mac shortcut") {
+            ForEach(["copy", "paste", "undo", "print"], id: \.self) { action in
+                Button(action.capitalized) { snippet = "{mac:\(action)}" }
+            }
+            Divider()
+            Button("Screen to File") { snippet = "{mac:screen}" }
+            Button("Area to File") { snippet = "{mac:area}" }
+            Button("Screen to Clipboard") { snippet = "{mac:screenclip}" }
+            Button("Area to Clipboard") { snippet = "{mac:clipboard}" }
+            Button("Screenshot Toolbar") { snippet = "{mac:toolbar}" }
+        }
+    }
+
+    private var groupEditor: some View {
+        DisclosureGroup("Hold for choices (\(group.filter { $0.valid }.count)/4)") {
+            VStack(alignment: .leading) {
+                Text("Hold for choices. Double taps still work in Double-Tap mode. Use \\n for Return.")
+                    .font(.caption)
+                ForEach(0..<4, id: \.self) { i in
+                    HStack {
+                        TextField("Label", text: $group[i].label).frame(width: 86)
+                        TextField("Snippet", text: $group[i].snippet)
+                    }
+                }
+                if group.contains(where: { $0 != GroupItem() && !$0.valid }) {
+                    Text("Incomplete rows are skipped. Use 1–15 bytes for labels (no |) and 1–255 for snippets.")
+                        .font(.caption).foregroundColor(.orange)
+                }
+            }
+        }
+        .onChange(of: group) { _ in saveButton() }
+    }
+
     private func loadButton() {
         if let button = config.getButton(page: page, row: row, col: col) {
             label = button.label
             snippet = button.snippet
             doubleTapSnippet = button.doubleTapSnippet
+            group = button.group
             customBgColor = button.bgColor
             customTextColor = button.textColor
             useCustomBg = button.bgColor != nil
@@ -279,13 +318,14 @@ struct ButtonEditorView: View {
     }
 
     private func saveButton() {
-        let button = ButtonConfig(
+        var button = ButtonConfig(
             label: label,
             snippet: snippet,
             doubleTapSnippet: doubleTapSnippet,
             bgColor: useCustomBg ? customBgColor : nil,
             textColor: useCustomText ? customTextColor : nil
         )
+        button.group = group
         config.setButton(page: page, row: row, col: col, button: button)
 
         // Show saved indicator
@@ -305,6 +345,7 @@ struct ButtonEditorView: View {
         label = ""
         snippet = ""
         doubleTapSnippet = ""
+        group = GroupItem.emptyRows
         customBgColor = nil
         customTextColor = nil
         useCustomBg = false
@@ -323,6 +364,7 @@ struct ButtonEditorView: View {
             label = copied.label
             snippet = copied.snippet
             doubleTapSnippet = copied.doubleTapSnippet
+            group = copied.group
             customBgColor = copied.bgColor
             customTextColor = copied.textColor
             useCustomBg = copied.bgColor != nil
@@ -351,13 +393,9 @@ struct ButtonEditorView: View {
         guard let currentButton = config.getButton(page: page, row: row, col: col) else { return }
 
         // Create a new button with the current content but with new colors
-        let updatedButton = ButtonConfig(
-            label: currentButton.label,
-            snippet: currentButton.snippet,
-            doubleTapSnippet: currentButton.doubleTapSnippet,
-            bgColor: format.bgColor,
-            textColor: format.textColor
-        )
+        var updatedButton = currentButton
+        updatedButton.bgColor = format.bgColor
+        updatedButton.textColor = format.textColor
 
         // Update the configuration directly
         config.setButton(page: page, row: row, col: col, button: updatedButton)

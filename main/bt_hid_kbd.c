@@ -475,6 +475,32 @@ void bt_hid_kbd_type_text(const char *s)
     /* Verify connection and valid string pointer */
     if (!bt_connected || !hid_dev || !s) return;
 
+    // Match whole snippets only. Never type an unrecognized action into the host.
+    if (strncmp(s, "{mac:", 5) == 0) {
+        static const struct {
+            const char *name;
+            uint8_t key;
+            uint8_t modifiers;
+        } actions[] = {
+            {"{mac:copy}", HID_KEY_A + ('c' - 'a'), HID_MOD_LEFT_GUI},
+            {"{mac:paste}", HID_KEY_A + ('v' - 'a'), HID_MOD_LEFT_GUI},
+            {"{mac:undo}", HID_KEY_A + ('z' - 'a'), HID_MOD_LEFT_GUI},
+            {"{mac:print}", HID_KEY_A + ('p' - 'a'), HID_MOD_LEFT_GUI},
+            {"{mac:screen}", HID_KEY_1 + 2, HID_MOD_LEFT_GUI | HID_MOD_LEFT_SHIFT},
+            {"{mac:screenclip}", HID_KEY_1 + 2, HID_MOD_LEFT_GUI | HID_MOD_LEFT_SHIFT | HID_MOD_LEFT_CTRL},
+            {"{mac:area}", HID_KEY_1 + 3, HID_MOD_LEFT_GUI | HID_MOD_LEFT_SHIFT},
+            {"{mac:clipboard}", HID_KEY_1 + 3, HID_MOD_LEFT_GUI | HID_MOD_LEFT_SHIFT | HID_MOD_LEFT_CTRL},
+            {"{mac:toolbar}", HID_KEY_1 + 4, HID_MOD_LEFT_GUI | HID_MOD_LEFT_SHIFT},
+        };
+        for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
+            if (strcmp(s, actions[i].name) == 0) {
+                send_key(actions[i].key, actions[i].modifiers);
+                break;
+            }
+        }
+        return;
+    }
+
     /* Process each character in the string */
     while (*s) {
         /* Feed watchdog to prevent reset during long snippets */

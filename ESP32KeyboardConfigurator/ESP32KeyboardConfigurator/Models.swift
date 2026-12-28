@@ -75,7 +75,20 @@ enum ColorTheme: String, CaseIterable, Identifiable {
 }
 
 // MARK: - Button Configuration
+struct GroupItem: Codable, Equatable {
+    var label = ""
+    var snippet = ""
+    static let emptyRows = Array(repeating: GroupItem(), count: 4)
+
+    var valid: Bool {
+        (1...15).contains(label.utf8.count) && !label.contains("|") &&
+        (1...255).contains(snippet.utf8.count) &&
+        (label + snippet).rangeOfCharacter(from: .newlines) == nil
+    }
+}
+
 struct ButtonConfig: Identifiable, Codable {
+    var group = GroupItem.emptyRows
     var id = UUID()
     var label: String
     var snippet: String
@@ -92,7 +105,7 @@ struct ButtonConfig: Identifiable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case label, snippet, doubleTapSnippet, bgColor, textColor
+        case label, snippet, doubleTapSnippet, bgColor, textColor, group
     }
 
     func encode(to encoder: Encoder) throws {
@@ -100,6 +113,7 @@ struct ButtonConfig: Identifiable, Codable {
         try container.encode(label, forKey: .label)
         try container.encode(snippet, forKey: .snippet)
         try container.encode(doubleTapSnippet, forKey: .doubleTapSnippet)
+        try container.encode(group, forKey: .group)
         try container.encodeIfPresent(bgColor?.toHex(), forKey: .bgColor)
         try container.encodeIfPresent(textColor?.toHex(), forKey: .textColor)
     }
@@ -109,6 +123,8 @@ struct ButtonConfig: Identifiable, Codable {
         label = try container.decode(String.self, forKey: .label)
         snippet = try container.decode(String.self, forKey: .snippet)
         doubleTapSnippet = try container.decode(String.self, forKey: .doubleTapSnippet)
+        let rows = try container.decodeIfPresent([GroupItem].self, forKey: .group) ?? []
+        group = Array((rows + GroupItem.emptyRows).prefix(4))
 
         if let hexBg = try container.decodeIfPresent(String.self, forKey: .bgColor) {
             bgColor = Color(hex: hexBg)
