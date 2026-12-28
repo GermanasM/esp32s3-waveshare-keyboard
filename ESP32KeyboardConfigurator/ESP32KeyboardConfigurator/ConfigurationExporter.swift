@@ -88,9 +88,11 @@ class ConfigurationExporter {
 
         output += "\n"
 
-        // Export each page
+        // Keep inactive pages editable without exposing their keys on the device.
+        output += "# Pages: \(config.activePages)\n"
         for pageIndex in 0..<4 {
             output += "\n[PAGE \(pageIndex + 1)]\n"
+            output += "# Name: \(config.pageName(pageIndex))\n"
 
             let page = config.pages[pageIndex]
             for buttonIndex in 0..<20 {

@@ -91,6 +91,8 @@ typedef struct {
  */
 typedef struct {
     PageConfig pages[MAX_PAGES];
+    char page_names[MAX_PAGES][49];
+    uint8_t page_count;
     bool sd_available;
     sdmmc_card_t *card;
     const char* mount_point;

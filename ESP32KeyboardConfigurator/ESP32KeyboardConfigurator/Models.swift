@@ -131,6 +131,21 @@ struct PageConfig: Identifiable, Codable {
 
 // MARK: - Keyboard Configuration
 class KeyboardConfig: ObservableObject {
+    static let defaultNames = ["HIS", "Office", "Mac", "Home"]
+    @Published var pageNames = KeyboardConfig.defaultNames
+    @Published var activePages = 4
+
+    func pageName(_ index: Int) -> String {
+        let name = pageNames[index].components(separatedBy: .newlines)
+            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        var result = ""
+        for character in name.prefix(12) {
+            if result.utf8.count + String(character).utf8.count > 48 { break }
+            result.append(character)
+        }
+        return result.isEmpty ? Self.defaultNames[index] : result
+    }
+
     @Published var pages: [PageConfig]
     @Published var theme: ColorTheme
     @Published var secondaryActionMode: SecondaryActionMode

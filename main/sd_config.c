@@ -49,6 +49,9 @@ bool snippet_config_init(snippet_config_t *config, const sd_spi_config_t *spi_co
     /* Initialize structure to zero and set initial state */
     memset(config, 0, sizeof(snippet_config_t));
     config->sleep_timeout = 5;
+    config->page_count = MAX_PAGES;
+    static const char names[MAX_PAGES][49] = {"HIS", "Office", "Mac", "Home"};
+    memcpy(config->page_names, names, sizeof(names));
     config->mount_point = mount_point;
     config->sd_available = false;  // Will be set to true if mount succeeds
 
@@ -210,6 +213,17 @@ bool snippet_config_load(snippet_config_t *config) {
         char *trimmed = line;
         while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
 
+        // Metadata in comments keeps older firmware from counting it as a button.
+        if (strncmp(trimmed, "# Pages: ", 9) == 0 && strlen(trimmed) == 10 &&
+            trimmed[9] >= '1' && trimmed[9] <= '0' + MAX_PAGES) {
+            config->page_count = trimmed[9] - '0';
+        }
+        if (current_page >= 0 && strncmp(trimmed, "# Name: ", 8) == 0) {
+            const char *name = trimmed + 8;
+            if (*name && strlen(name) < sizeof(config->page_names[0])) {
+                strcpy(config->page_names[current_page], name);
+            }
+        }
         /* Skip empty lines and comment lines */
         if (trimmed[0] == '\0' || trimmed[0] == '#') {
             continue;

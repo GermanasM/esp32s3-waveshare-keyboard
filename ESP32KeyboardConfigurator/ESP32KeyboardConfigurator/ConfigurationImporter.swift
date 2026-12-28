@@ -16,6 +16,8 @@ class ConfigurationImporter {
             // Clear all existing buttons before import
             clearAllButtons(config: config)
             config.sleepTimeout = 5
+            config.activePages = 4
+            config.pageNames = KeyboardConfig.defaultNames
             parse(content: content, config: config)
         } catch {
             print("Error reading file: \(error)")
@@ -41,6 +43,13 @@ class ConfigurationImporter {
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
+            if trimmed.hasPrefix("# Pages: "), let count = Int(trimmed.dropFirst(9)),
+               (1...4).contains(count) {
+                config.activePages = count
+            }
+            if currentPage >= 0 && trimmed.hasPrefix("# Name: ") {
+                config.pageNames[currentPage] = String(trimmed.dropFirst(8))
+            }
             // Skip empty lines and comments
             if trimmed.isEmpty || trimmed.hasPrefix("#") {
                 continue

@@ -56,19 +56,31 @@ struct ContentView: View {
                 // Page selector
                 HStack(spacing: 12) {
                     ForEach(0..<4) { page in
-                        Button(action: { selectedPage = page }) {
-                            Text("\(page + 1)")
-                                .font(.title2)
+                        Button(action: { selectedButton = nil; selectedPage = page }) {
+                            Text("\(page + 1)  \(config.pageName(page))")
+                                .lineLimit(1)
                                 .fontWeight(.semibold)
-                                .frame(width: 50, height: 50)
+                                .frame(maxWidth: .infinity, minHeight: 36)
                                 .background(selectedPage == page ? config.navActiveColor : config.navInactiveColor)
-                                .foregroundColor(.white)
+                                .foregroundColor((selectedPage == page ? config.navActiveColor : config.navInactiveColor).autoTextColor())
+                                .opacity(page < config.activePages ? 1 : 0.55)
                                 .cornerRadius(8)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.bottom, 16)
+                .padding(.horizontal)
+                HStack {
+                    TextField("Page name", text: $config.pageNames[selectedPage])
+                        .help("The keyboard displays up to 12 characters.")
+                    Picker("Active pages", selection: $config.activePages) {
+                        ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .frame(width: 160)
+                    .help("Dimmed pages are saved but hidden on the keyboard.")
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
 
                 // Button grid (5x4)
                 VStack(spacing: 8) {
