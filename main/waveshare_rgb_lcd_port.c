@@ -62,45 +62,15 @@ IRAM_ATTR static bool rgb_lcd_on_vsync_event(
     return lvgl_port_notify_rgb_vsync();
 }
 
-/*---------------------------------------------------------------
- * Backlight control
- *  - EXAMPLE_LCD_IO_RGB_DISP == -1 → no GPIO (Waveshare default)
- *-------------------------------------------------------------*/
-
-
 esp_err_t waveshare_rgb_lcd_bl_on(void)
 {
-#if (EXAMPLE_LCD_IO_RGB_DISP < 0)
-    return ESP_OK;   // no DISP pin on this board/config
-#else
-    const uint64_t mask = (1ULL << EXAMPLE_LCD_IO_RGB_DISP);
-
-    gpio_config_t io_conf = {
-        .intr_type = GPIO_INTR_DISABLE,
-        .mode = GPIO_MODE_OUTPUT,
-        .pin_bit_mask = mask,
-        .pull_down_en = 0,
-        .pull_up_en = 0,
-    };
-    ESP_ERROR_CHECK(gpio_config(&io_conf));
-    gpio_set_level(EXAMPLE_LCD_IO_RGB_DISP, 1);
-    return ESP_OK;
-#endif
+    return ch422g_backlight(true);
 }
 
 esp_err_t waveshare_rgb_lcd_bl_off(void)
 {
-#if (EXAMPLE_LCD_IO_RGB_DISP < 0)
-    return ESP_OK;   // no DISP pin on this board/config
-#else
-    gpio_set_level(EXAMPLE_LCD_IO_RGB_DISP, 0);
-    return ESP_OK;
-#endif
+    return ch422g_backlight(false);
 }
-
-#if WAVESHARE_USE_GT911
-/* CH422G initialization now handled by ch422g_driver.c */
-#endif /* WAVESHARE_USE_GT911 */
 
 /*---------------------------------------------------------------
  * Main LCD + LVGL + Touch init
@@ -173,8 +143,6 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(void)
 
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&panel_config, &panel_handle));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel_handle));
-
-    ESP_ERROR_CHECK(waveshare_rgb_lcd_bl_on());
 
 #if WAVESHARE_USE_GT911
     ESP_LOGI(TAG, "Init GT911 touch");

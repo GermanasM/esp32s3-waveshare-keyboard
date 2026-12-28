@@ -25,6 +25,7 @@
 #include "bt_hid_kbd.h"
 #include "sd_config.h"
 #include "ch422g_driver.h"
+#include "waveshare_rgb_lcd_port.h"
 
 static const char *TAG = "macro_deck";
 
@@ -90,8 +91,6 @@ void reset_diag_init(void)
 /* External font declarations */
 extern lv_font_t inter_20;  // Inter font with Lithuanian support
 
-/* External function from waveshare_rgb_lcd_port.c */
-esp_err_t waveshare_esp32_s3_rgb_lcd_init(void);
 
 #define SD_MOSI_PIN 11
 #define SD_MISO_PIN 13
@@ -124,7 +123,6 @@ static bool is_long_press_triggered[GRID_ROWS][GRID_COLS] = {false};
 #define LONG_PRESS_MS 500
 
 /* Screen sleep state */
-static uint32_t last_activity_time = 0;
 static bool screen_is_sleeping = false;
 
 typedef struct {
@@ -241,35 +239,58 @@ static void btn_snippet_clicked(lv_event_t *e)
     }
 }
 
-static void update_activity(void)
+static bool wake_pending;
+
+static void screen_wake(const char *reason)
 {
-    last_activity_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    esp_err_t err = waveshare_rgb_lcd_bl_on();
+    if (err != ESP_OK) {
+        wake_pending = true;
+        ESP_LOGE("WS_RGB", "Backlight restore failed: %s, retrying", esp_err_to_name(err));
+        return;
+    }
+    lv_obj_clear_flag(main_container, LV_OBJ_FLAG_HIDDEN);
+    screen_is_sleeping = false;
+    wake_pending = false;
+    lv_disp_trig_activity(NULL);
+    ESP_LOGI("WS_RGB", "Backlight on (%s)", reason);
 }
 
 static void screen_sleep(void)
 {
-    if (screen_is_sleeping || !main_container) return;
+    if (screen_is_sleeping) return;
     lv_obj_add_flag(main_container, LV_OBJ_FLAG_HIDDEN);
     screen_is_sleeping = true;
-}
-
-static void screen_wake(void)
-{
-    if (!screen_is_sleeping || !main_container) return;
-    lv_obj_clear_flag(main_container, LV_OBJ_FLAG_HIDDEN);
-    screen_is_sleeping = false;
-    update_activity();
+    esp_err_t err = waveshare_rgb_lcd_bl_off();
+    if (err != ESP_OK) {
+        ESP_LOGW("WS_RGB", "Backlight off failed: %s", esp_err_to_name(err));
+        screen_wake("cancelled");
+        return;
+    }
+    ESP_LOGI("WS_RGB", "Backlight off, waiting for touch");
 }
 
 static void screen_touch_event(lv_event_t *e)
 {
-    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
-        if (screen_is_sleeping) {
-            screen_wake();
-        } else {
-            update_activity();
-        }
+    if (!screen_is_sleeping) return;
+    lv_indev_wait_release(lv_indev_get_act());
+    screen_wake("touch");
+}
+
+static void manual_sleep(lv_event_t *e)
+{
+    screen_sleep();
+}
+
+// Only retry a failed wake request. A sleeping display stays off until touched.
+static void sleep_check(lv_timer_t *timer)
+{
+    if (screen_is_sleeping) {
+        if (wake_pending) screen_wake("retry");
+        return;
     }
+    uint32_t idle_ms = snippet_config.sleep_timeout * 60000U;
+    if (idle_ms && lv_disp_get_inactive_time(NULL) >= idle_ms) screen_sleep();
 }
 
 /**
@@ -281,7 +302,7 @@ static void ui_create_once_cb(lv_timer_t *t)
 
     lv_obj_t *scr = lv_scr_act();
     uint32_t bg_color = snippet_config.bg_color ? snippet_config.bg_color : 0x1F232A;
-    lv_obj_set_style_bg_color(scr, lv_color_hex(bg_color), 0);
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
 
     /* Main Container spanning full 800x480 resolution */
     main_container = lv_obj_create(scr);
@@ -295,7 +316,7 @@ static void ui_create_once_cb(lv_timer_t *t)
     lv_obj_clear_flag(main_container, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_add_event_cb(scr, screen_touch_event, LV_EVENT_PRESSED, NULL);
-    update_activity();
+    lv_disp_trig_activity(NULL);
 
     /* 5 Rows x 4 Columns Grid Template */
     lv_obj_set_layout(main_container, LV_LAYOUT_GRID);
@@ -356,6 +377,7 @@ static void ui_create_once_cb(lv_timer_t *t)
     lv_obj_set_style_radius(bt_indicator, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(bt_indicator, 2, 0);
     lv_obj_set_style_border_color(bt_indicator, lv_color_white(), 0);
+    lv_obj_add_flag(bt_indicator, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(bt_indicator, LV_ALIGN_TOP_RIGHT, -10, 10);
 
     if (bt_hid_kbd_is_connected()) {
@@ -364,21 +386,14 @@ static void ui_create_once_cb(lv_timer_t *t)
         lv_obj_set_style_bg_color(bt_indicator, lv_color_hex(0xFF0000), 0);
     }
 
+    if (lv_timer_create(sleep_check, 250, NULL)) {
+        ESP_LOGI("WS_RGB", "Backlight idle timeout: %u min (0 = manual only)", (unsigned)snippet_config.sleep_timeout);
+        lv_obj_add_event_cb(bt_indicator, manual_sleep, LV_EVENT_CLICKED, NULL);
+    } else {
+        ESP_LOGE("WS_RGB", "Sleep disabled: no timer");
+    }
     lv_timer_create(bt_indicator_update_cb, 1000, NULL);
     lv_timer_del(t);
-}
-
-static void sleep_monitor_task(void *pvParameters) {
-    (void)pvParameters;
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(10000));
-        if (snippet_config.sleep_timeout == 0 || screen_is_sleeping) continue;
-
-        uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-        if ((now - last_activity_time) >= (snippet_config.sleep_timeout * 60 * 1000)) {
-            screen_sleep();
-        }
-    }
 }
 
 void app_main(void)
@@ -399,7 +414,6 @@ void app_main(void)
         ESP_LOGW(TAG, "SD card missing or invalid, using fallback snippets");
     }
 
-    xTaskCreatePinnedToCore(sleep_monitor_task, "sleep_monitor", 2048, NULL, 1, NULL, 0);
 
     ESP_ERROR_CHECK(bt_hid_kbd_init());
     ESP_ERROR_CHECK(waveshare_esp32_s3_rgb_lcd_init());

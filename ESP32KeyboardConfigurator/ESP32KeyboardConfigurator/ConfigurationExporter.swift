@@ -36,6 +36,7 @@ class ConfigurationExporter {
         # Choose double-tap (tap twice quickly) or long-press (hold 500ms) for secondary action
         # Uncomment ONE mode below (leave the other commented with #)
         #
+
         """
 
         // Generate secondary action mode lines with only the selected mode uncommented
@@ -55,6 +56,7 @@ class ConfigurationExporter {
         # Uncomment ONE theme below to change button colors (leave others commented with #)
         # Custom colors (BG_COLOR/TEXT_COLOR) in button definitions override theme colors
         #
+
         """
 
         // Generate theme lines with only the selected theme uncommented
@@ -74,6 +76,7 @@ class ConfigurationExporter {
         # Screen blanks after inactivity. Touch to wake up.
         # Valid values: 0 (disabled), 5, 10, or 15 minutes
         #
+
         """
 
         output += "[SLEEP \(config.sleepTimeout)]  # "

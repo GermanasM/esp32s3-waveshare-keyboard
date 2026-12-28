@@ -145,7 +145,7 @@ class KeyboardConfig: ObservableObject {
         self.theme = .blue
         self.secondaryActionMode = .doubleTap
         self.brightness = 100.0
-        self.sleepTimeout = 0  // Disabled by default
+        self.sleepTimeout = 5
         self.backgroundColor = Color(hex: "F0F0F0")
         self.navActiveColor = Color(hex: "2196F3")
         self.navInactiveColor = Color(hex: "BBBBBB")

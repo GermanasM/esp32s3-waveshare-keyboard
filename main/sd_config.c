@@ -48,6 +48,7 @@ bool snippet_config_init(snippet_config_t *config, const sd_spi_config_t *spi_co
 
     /* Initialize structure to zero and set initial state */
     memset(config, 0, sizeof(snippet_config_t));
+    config->sleep_timeout = 5;
     config->mount_point = mount_point;
     config->sd_available = false;  // Will be set to true if mount succeeds
 
@@ -249,7 +250,7 @@ bool snippet_config_load(snippet_config_t *config) {
                     ESP_LOGI(TAG, "Screen sleep timeout set to: %d minutes", sleep_timeout);
                 }
             } else {
-                ESP_LOGW(TAG, "Invalid sleep timeout: %s (must be 0, 5, 10, or 15), using default 0 (disabled)", sleep_str);
+                ESP_LOGW(TAG, "Invalid sleep timeout: %s (must be 0, 5, 10, or 15), keeping current setting", sleep_str);
             }
             continue;
         }
@@ -634,7 +635,7 @@ static void load_defaults(snippet_config_t *config) {
     config->nav_inactive_color = 0xBBBBBB;  // Light gray
     config->secondary_action_mode = SECONDARY_ACTION_DOUBLE_TAP;  // Default to double-tap
     config->brightness = 100;  // Default to 100% brightness
-    config->sleep_timeout = 0;  // Default to disabled (no sleep)
+    config->sleep_timeout = 5;
 
     /* Initialize default button colors (0 = use theme) */
     for (int page = 0; page < MAX_PAGES; page++) {

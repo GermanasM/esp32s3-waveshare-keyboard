@@ -15,6 +15,7 @@ class ConfigurationImporter {
             let content = try String(contentsOf: url, encoding: .utf8)
             // Clear all existing buttons before import
             clearAllButtons(config: config)
+            config.sleepTimeout = 5
             parse(content: content, config: config)
         } catch {
             print("Error reading file: \(error)")

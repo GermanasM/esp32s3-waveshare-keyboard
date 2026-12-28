@@ -9,6 +9,7 @@ static const char *TAG = "CH422G";
 static i2c_master_bus_handle_t bus;
 static i2c_master_dev_handle_t control;
 static i2c_master_dev_handle_t outputs;
+#define TOUCH_READY_OUTPUTS 0x2E
 
 // The CH422G uses separate 7-bit addresses for its register groups.
 static esp_err_t init_bus(void)
@@ -67,8 +68,16 @@ esp_err_t ch422g_init_touch_routing(i2c_master_bus_handle_t *shared_bus)
     // Hold INT low at reset release to select GT911 address 0x5D.
     ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_4, 0), TAG, "Select touch address");
     vTaskDelay(pdMS_TO_TICKS(100));
-    ESP_RETURN_ON_ERROR(write_group(outputs, 0x2E), TAG, "Release touch reset");
+    ESP_RETURN_ON_ERROR(write_group(outputs, TOUCH_READY_OUTPUTS), TAG, "Release touch reset");
     vTaskDelay(pdMS_TO_TICKS(200));
     *shared_bus = bus;
     return ESP_OK;
+}
+
+esp_err_t ch422g_backlight(bool enabled)
+{
+    if (!outputs) return ESP_ERR_INVALID_STATE;
+    // Preserve touch reset, SD chip select and USB routing while switching EXIO2.
+    uint8_t value = enabled ? TOUCH_READY_OUTPUTS : (TOUCH_READY_OUTPUTS & ~BIT(2));
+    return write_group(outputs, value);
 }
